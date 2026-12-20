@@ -10,14 +10,14 @@ and effortless use on both smartphones (touch scroll / swipe) and desktop PCs:
          zero Folium/PyDeck/Mapbox bloat, instant render, d3-geo CW winding).
        - 2-way synced `Županija` dropdown + cascading `Grad / Općina (JLS)` dropdown.
        - Shows ALL sites by default (including below-threshold sites and sites
-         outside the PDF's 10-per-CORINE cap), with a 1-click toggle for exact
-         CORINE-stratified PDF thresholds (`is_actionable_latest == True`).
-       - `Sigurnost skenera` slider, `Procijenjena aktivirana površina (m²)`
-         slider, sort switcher (area vs. certainty), and `Fokus na snimke` toggle.
-       - Collapsible optional filters (`Smanjena površina`, `AW+SkyCLIP`,
-         `CORINE`, `Vizualne varke`, text search).
-  2. Scrollable PDF-Style Site Viewer:
-       - Displays ALL available DGU DOF50 survey epochs (raw RGB directly paired
+        outside the PDF's 10-per-CORINE cap), with a 1-click toggle for exact
+        CORINE-stratified PDF thresholds (`is_actionable_latest == True`).
+      - Primary sorting by `Procijenjena aktivirana površina (m²)` or
+        `Osjetljivost skenera`, plus collapsible optional minimum filters
+        (`Min. osjetljivost skenera`, `Min. procijenjena površina`,
+        `Smanjena površina`, `AW+SkyCLIP`, `CORINE`, `Vizualne varke`, search).
+      - First-visit Terms of Use modal (`ELOO`, `DGU`, legal disclaimer, and
+        Stage 2 coordinate-removal privacy notice).
          above its AerialWaste CAM heatmap) so RGB & CAM stay aligned on both PC
          (side-by-side grid) and phone (smooth horizontal touch-swipe gallery).
        - Two viewing modes: `Lista (pomicanje gore/dolje)` (batches of 1/3/5/8)
@@ -78,13 +78,14 @@ SELECTED_COUNTY_COLOR = "#0f172a"
 LABELS = {
     "app_title": "ELOO • Pregled kandidatskih lokacija",
     "app_subtitle": "DGU DOF50 (2017./2018. – 2025./2026.) • CORINE Land Cover • AerialWaste + SkyCLIP",
-    "certainty": "Sigurnost skenera",
+    "certainty": "Osjetljivost skenera",
     "above_thresh": "KANDIDAT ZA PROVJERU",
     "below_thresh": "Ispod praga",
     "divider_cam": "Karta fokusa modela (prikaz ispod)",
     "area_label": "Procijenjena aktivirana površina",
     "hotspots_label": "broj izdvojenih žarišta",
     "context_label": "Kontekst okoliša (SkyCLIP)",
+    "legal_note": "Procjena nije pravni nalaz",
 }
 
 # Official ISO 3166-2:HR mapping for all 20 Croatian counties + Grad Zagreb
@@ -353,7 +354,7 @@ def inject_custom_css():
     white-space: nowrap;
 }
 .eloo-img-foot {
-    padding: 3px 6px;
+    padding: 4px 6px;
     font-size: 0.72rem;
     font-weight: 700;
     text-align: center;
@@ -361,6 +362,46 @@ def inject_custom_css():
     background: #f8fafc;
     border-top: 1px solid #e2e8f0;
     font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+}
+.eloo-img-legal {
+    font-size: 0.65rem;
+    font-weight: 600;
+    color: #64748b;
+    margin-top: 2px;
+}
+.eloo-strip-legal {
+    font-size: 0.73rem;
+    font-weight: 600;
+    color: #475569;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 4px 9px;
+    margin-bottom: 8px;
+    text-align: center;
+}
+.eloo-terms-box {
+    max-width: 720px;
+    margin: 1.2rem auto 1rem auto;
+    padding: 1.25rem 1.4rem;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-left: 4px solid #b91c1c;
+    border-radius: 12px;
+    color: #0f172a;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+.eloo-terms-box h2 {
+    margin: 0 0 0.5rem 0;
+    font-size: 1.2rem;
+    color: #0f172a;
+}
+.eloo-terms-box p {
+    margin: 0;
+    font-size: 0.9rem;
+    line-height: 1.48;
+    color: #334155;
 }
 .eloo-swipe-hint {
     display: none;
@@ -1060,7 +1101,10 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
             f'<div class="eloo-cam-divider">{html.escape(LABELS["divider_cam"])}</div>'
             f'<div class="eloo-img-box {cls_box}">'
             f'<img src="{cam_uri}" alt="CAM {yr_lbl}" loading="lazy"/>'
-            f'<div class="eloo-img-foot">{html.escape(foot_lbl)}</div>'
+            f'<div class="eloo-img-foot">'
+            f'<div>{html.escape(foot_lbl)}</div>'
+            f'<div class="eloo-img-legal">{html.escape(LABELS["legal_note"])}</div>'
+            f'</div>'
             f'</div>'
             f'</div>'
         )
@@ -1091,6 +1135,8 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
         f'</div>'
         f'</div>'
         f'<div class="eloo-year-strip-wrap">'
+        f'<div class="eloo-strip-legal">Izvor snimaka: DGU DOF50 (Državna geodetska uprava) • '
+        f'<strong>{html.escape(LABELS["legal_note"])}</strong></div>'
         f'<div class="eloo-year-strip">{strip_inner}</div>'
         f'<div class="eloo-swipe-hint">← Povucite prstom lijevo/desno za ostale godine →</div>'
         f'</div>'
@@ -1126,14 +1172,41 @@ def _init_state():
         "selected_muni": "ALL",
         "map_reset_ver": 0,
         "page_idx": 0,
+        "terms_accepted": False,
+        "terms_auto_shown": False,
+        "show_terms_manual": False,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
 
 
-def _on_county_select_change():
-    picked = st.session_state.get("county_selectbox_val", "Sve županije")
+def _terms_dialog_body(is_modal: bool = True):
+    """Renders legal attribution, disclaimer, and Stage 2 privacy Terms of Use."""
+    st.markdown(
+        """Prije korištenja aplikacije molimo pročitajte sljedeće uvjete i napomene:
+
+- **Izvor lokacijskih podataka:** Podaci su javno dostupni iz sustava **ELOO** (*Evidencija lokalno odbačenog otpada*).
+- **Izvor zračnih snimaka:** Prikazane ortofoto snimke javno su dostupni podaci koje objavljuje **DGU** (*Državna geodetska uprava*, DGU DOF50, 2017./2018. – 2025./2026.).
+- **Dodatni referentni slojevi:** Upravne granice preuzete su iz *OpenStreetMap / geoBoundaries (HRV ADM1)*, a klase pokrova zemljišta iz sloja *CORINE Land Cover*.
+- **Pravna napomena:** Sve oznake, ocjene **osjetljivosti skenera** i procjene površine rezultat su automatskog računalnog pregleda. **Procjena nije pravni nalaz** niti utvrđenje prekršaja; aplikacija služi isključivo kao informativna i tehnička potpora pregledu.
+- **Privatnost i 2. faza analize:** Radi zaštite privatnosti građana i vlasnika parcela, **2. faza analize neće sadržavati geografske koordinate** lokacija."""
+    )
+    btn_label = "Zatvori" if st.session_state.get("terms_accepted", False) else "Prihvaćam i otvaram pregled"
+    btn_key = "terms_dialog_accept_btn" if is_modal else "terms_inline_accept_btn"
+    if st.button(btn_label, type="primary", use_container_width=True, key=btn_key):
+        st.session_state["terms_accepted"] = True
+        st.session_state["show_terms_manual"] = False
+        st.rerun()
+
+
+# Compatibility wrapper supporting Streamlit >= 1.35 (`experimental_dialog` and `dialog`)
+_ST_DIALOG = getattr(st, "dialog", None) or getattr(st, "experimental_dialog", None)
+open_terms_dialog = (
+    _ST_DIALOG("Uvjeti korištenja i izvori podataka")(_terms_dialog_body)
+    if _ST_DIALOG is not None
+    else None
+)
     st.session_state["selected_county"] = "ALL" if picked == "Sve županije" else picked
     st.session_state["selected_muni"] = "ALL"
     st.session_state["page_idx"] = 0
@@ -1186,6 +1259,44 @@ def main():
     inject_custom_css()
     _init_state()
 
+    # First-visit Terms of Use gate (runs before loading datasets or fetching HF imagery)
+    if not st.session_state["terms_accepted"]:
+        if open_terms_dialog is not None and not st.session_state["terms_auto_shown"]:
+            st.session_state["terms_auto_shown"] = True
+            open_terms_dialog()
+        st.markdown('<div class="eloo-topbar-accent"></div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="eloo-terms-box">'
+            '<h2>Uvjeti korištenja i izvori podataka</h2>'
+            '<p>Za prvi pristup pregledu potrebno je potvrditi uvjete korištenja '
+            '(javni podaci sustava <strong>ELOO</strong> i snimke <strong>DGU</strong>, '
+            'napomena da <strong>procjena nije pravni nalaz</strong> te obavijest o '
+            'uklanjanju koordinata u 2. fazi analize radi privatnosti).</p>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        c_t1, c_t2, _ = st.columns([1.4, 1.4, 2.2])
+        with c_t1:
+            if st.button("Prihvaćam i otvaram pregled", type="primary", use_container_width=True, key="terms_gate_accept_btn"):
+                st.session_state["terms_accepted"] = True
+                st.rerun()
+        with c_t2:
+            if open_terms_dialog is not None and st.button("Pročitaj uvjete korištenja", use_container_width=True, key="terms_gate_reopen_btn"):
+                open_terms_dialog()
+        if open_terms_dialog is None:
+            with st.expander("Uvjeti korištenja i izvori podataka", expanded=True):
+                _terms_dialog_body(is_modal=False)
+        st.stop()
+
+    # Optional manual re-open from sidebar (clears flag first to prevent re-open loops on close)
+    if st.session_state.get("show_terms_manual", False):
+        st.session_state["show_terms_manual"] = False
+        if open_terms_dialog is not None:
+            open_terms_dialog()
+        else:
+            with st.expander("Uvjeti korištenja i izvori podataka", expanded=True):
+                _terms_dialog_body(is_modal=False)
+
     df_master, df_timeline, source_info = load_datasets()
     if df_master.empty:
         st.error(
@@ -1214,54 +1325,50 @@ def main():
 
         # --- Primary Filter 1: PDF-calibrated certainty threshold & slider ---
         st.markdown("---")
+        # --- Primary Filter 1: PDF threshold toggle & primary ordering ---
+        st.markdown("---")
         pdf_thresh_only = st.toggle(
             "Samo iznad PDF praga (CORINE prag)",
             value=False,
             on_change=_reset_filters_page,
             help="Zadano su uključene SVE lokacije iz baze (uključujući i one ispod praga te izvan PDF uzorka). Uključite za prikaz samo kandidata iznad CORINE praga (44–68 %).",
         )
-        min_cert_pct = st.slider(
-            f"Min. {LABELS['certainty'].lower()} (%)",
-            min_value=0,
-            max_value=100,
-            value=0,
-            step=1,
-            on_change=_reset_filters_page,
-            help="Ostavite 0 % za prikaz svih lokacija u odabranom rasponu ili podignite klizač za stroži odabir.",
-        )
-
-        # --- Primary Filter 2: Area size (m²) & sorting ---
-        max_area_raw = df_master["latest_area_m2"].max()
-        max_area_data = int(max(1000, math.ceil(_safe_float(max_area_raw, 1000.0) / 100.0) * 100))
-        slider_cap = min(max_area_data, 20000)
-        min_area_m2 = st.slider(
-            "Min. aktivirana površina (m²)",
-            min_value=0,
-            max_value=slider_cap,
-            value=0,
-            step=100,
-            on_change=_reset_filters_page,
-            help="Ostavite 0 m² za prikaz i lokacija ispod praga.",
-        )
         sort_mode = st.selectbox(
             "Sortiraj lokacije po",
-            options=["Površina (m²), pa sigurnost", "Sigurnost skenera (%)"],
+            options=["Procijenjena površina (m²), pa osjetljivost", "Osjetljivost skenera (%)"],
             index=0,
             on_change=_reset_filters_page,
-            help="Odaberite 'Sigurnost skenera (%)' kako biste lakše pregledali granične lokacije tik ispod praga.",
+            help="Pregledajte sve lokacije poredane prema procijenjenoj aktiviranoj površini ili relativnoj osjetljivosti skenera (nije postotak stvarne sigurnosti).",
         )
 
-        # Pre-filter base pool by certainty & size so B&W county map counts reflect live criteria
+        # Pre-filter base pool by threshold toggle so B&W county map counts reflect live criteria
         base_mask = pd.Series(True, index=df_master.index)
         if pdf_thresh_only:
             base_mask &= df_master["is_actionable_latest"]
-        if min_cert_pct > 0:
-            base_mask &= df_master["latest_certainty_pct"] >= float(min_cert_pct)
-        if min_area_m2 > 0:
-            base_mask &= df_master["latest_area_m2"] >= float(min_area_m2)
 
         # --- Secondary Optional Filters (Collapsed by default to keep sidebar calm) ---
         with st.expander("Dodatni filtri (opcijski)", expanded=False):
+            min_cert_pct = st.slider(
+                f"Min. {LABELS['certainty'].lower()} (%)",
+                min_value=0,
+                max_value=100,
+                value=0,
+                step=1,
+                on_change=_reset_filters_page,
+                help="Indeks relativne osjetljivosti modela (0–100; nije jamstvo ni 100 % sigurnost). Zadano je 0 kako bi redoslijed bio glavni način pregleda.",
+            )
+            max_area_raw = df_master["latest_area_m2"].max()
+            max_area_data = int(max(1000, math.ceil(_safe_float(max_area_raw, 1000.0) / 100.0) * 100))
+            slider_cap = min(max_area_data, 20000)
+            min_area_m2 = st.slider(
+                "Min. procijenjena aktivirana površina (m²)",
+                min_value=0,
+                max_value=slider_cap,
+                value=0,
+                step=100,
+                on_change=_reset_filters_page,
+                help="Zadano je 0 m² kako bi sve lokacije ostale vidljive prema odabranom redoslijedu.",
+            )
             only_decreased = False
             if "has_area_decreased" in df_master.columns:
                 only_decreased = st.checkbox(
@@ -1305,6 +1412,10 @@ def main():
                 on_change=_reset_filters_page,
             ).strip().lower()
 
+            if min_cert_pct > 0:
+                base_mask &= df_master["latest_certainty_pct"] >= float(min_cert_pct)
+            if min_area_m2 > 0:
+                base_mask &= df_master["latest_area_m2"] >= float(min_area_m2)
             if only_decreased:
                 base_mask &= df_master["has_area_decreased"]
             if only_dual and "latest_agreement_tier" in df_master.columns:
@@ -1442,6 +1553,9 @@ def main():
             cards_per_page = 1
 
         st.caption(f"Izvor: {source_info}")
+        if st.button("Uvjeti korištenja i izvori", use_container_width=True, key="sidebar_terms_btn"):
+            st.session_state["show_terms_manual"] = True
+            st.rerun()
 
     # ==========================================================================
     # APPLY FINAL JLS FILTER & SORT
@@ -1450,7 +1564,7 @@ def main():
     if st.session_state["selected_muni"] != "ALL":
         df_filtered = df_filtered[df_filtered["municipality_hr"] == st.session_state["selected_muni"]]
 
-    if sort_mode.startswith("Sigurnost"):
+    if sort_mode.startswith("Osjetljivost"):
         df_filtered = df_filtered.sort_values(
             ["latest_certainty_pct", "latest_area_m2"],
             ascending=[False, False],
@@ -1486,9 +1600,9 @@ def main():
             else f"Iznad praga: {_fmt_hr_int(n_act_filt)} • Ispod: {_fmt_hr_int(n_below_filt)}"
         )
         area_sub = (
-            "Sortirano po sigurnosti (%)"
-            if sort_mode.startswith("Sigurnost")
-            else "Sortirano od najveće (m²)"
+            "Sortirano po osjetljivosti (%)"
+            if sort_mode.startswith("Osjetljivost")
+            else "Sortirano po procijenjenoj površini (m²)"
         )
         kpi_html = (
             '<div class="eloo-kpi-grid">'

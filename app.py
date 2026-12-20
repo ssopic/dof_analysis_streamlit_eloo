@@ -1207,6 +1207,10 @@ open_terms_dialog = (
     if _ST_DIALOG is not None
     else None
 )
+
+
+def _on_county_select_change():
+    picked = st.session_state.get("county_selectbox_val", "Sve županije")
     st.session_state["selected_county"] = "ALL" if picked == "Sve županije" else picked
     st.session_state["selected_muni"] = "ALL"
     st.session_state["page_idx"] = 0
@@ -1323,8 +1327,6 @@ def main():
             help="Sakriva gornje sažetke i ostavlja maksimum prostora za snimke. Za skrivanje cijelog izbornika kliknite strelicu « na vrhu.",
         )
 
-        # --- Primary Filter 1: PDF-calibrated certainty threshold & slider ---
-        st.markdown("---")
         # --- Primary Filter 1: PDF threshold toggle & primary ordering ---
         st.markdown("---")
         pdf_thresh_only = st.toggle(

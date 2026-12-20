@@ -6,20 +6,21 @@ Designed specifically for the free tier of Streamlit Community Cloud (1 GB RAM)
 and effortless use on both smartphones (touch scroll / swipe) and desktop PCs:
   1. Collapsible Left Filter Tab (`st.sidebar`):
        - Interactive Black & White OpenStreetMap-derived Croatian county map
-         (`geoBoundaries gbOpen HRV/ADM1`, ~60–150 KB GeoJSON, zero map tiles,
-         zero Folium/PyDeck/Mapbox bloat, instant render).
+         (`geoBoundaries gbOpen HRV/ADM1`, ~60–220 KB GeoJSON, zero map tiles,
+         zero Folium/PyDeck/Mapbox bloat, instant render, d3-geo CW winding).
        - 2-way synced `Županija` dropdown + cascading `Grad / Općina (JLS)` dropdown.
-       - Pre-calculated certainty filter defaulting to the EXACT CORINE-stratified
-         PDF thresholds (`is_actionable_latest == True`) + `Sigurnost skenera` slider.
-       - Size filter (`Procijenjena aktivirana površina, m²`) with quick presets.
-       - Focus toggle (`Fokus na snimke`) to minimize header summary cards, plus
-         collapsible secondary filters (`Smanjena površina`, `AW+SkyCLIP`, `CORINE`,
-         `Vizualne varke`).
+       - Shows ALL sites by default (including below-threshold sites and sites
+         outside the PDF's 10-per-CORINE cap), with a 1-click toggle for exact
+         CORINE-stratified PDF thresholds (`is_actionable_latest == True`).
+       - `Sigurnost skenera` slider, `Procijenjena aktivirana površina (m²)`
+         slider, sort switcher (area vs. certainty), and `Fokus na snimke` toggle.
+       - Collapsible optional filters (`Smanjena površina`, `AW+SkyCLIP`,
+         `CORINE`, `Vizualne varke`, text search).
   2. Scrollable PDF-Style Site Viewer:
        - Displays ALL available DGU DOF50 survey epochs (raw RGB directly paired
          above its AerialWaste CAM heatmap) so RGB & CAM stay aligned on both PC
          (side-by-side grid) and phone (smooth horizontal touch-swipe gallery).
-       - Two viewing modes: `Lista (pomicanje gore/dolje)` (batches of 1/3/5 sites)
+       - Two viewing modes: `Lista (pomicanje gore/dolje)` (batches of 1/3/5/8)
          and `1 po ekranu (listanje)` with large thumb-friendly Previous/Next buttons.
        - Lazy, bounded-cache Hugging Face image fetching + pure-NumPy `jet` CAM
          compositing matching `build_eloo_github_dataset.py` (no Matplotlib needed).
@@ -72,7 +73,6 @@ HTTP_TIMEOUT_SEC = 18
 
 # Pure minimalist Black & White map styling (change SELECTED_COUNTY_COLOR to "#b91c1c" for red!)
 SELECTED_COUNTY_COLOR = "#0f172a"
-SELECTED_BORDER_COLOR = "#000000"
 
 # Easily editable neutral Croatian UI labels (never breaks filtering/keys)
 LABELS = {
@@ -87,7 +87,7 @@ LABELS = {
     "context_label": "Kontekst okoliša (SkyCLIP)",
 }
 
-# Official ISO 3166-2:HR mapping (used only when auto-fetching GeoJSON fallback)
+# Official ISO 3166-2:HR mapping for all 20 Croatian counties + Grad Zagreb
 HR_COUNTY_ISO_TO_HR = {
     "HR-01": "Zagrebačka županija",
     "HR-02": "Krapinsko-zagorska županija",
@@ -164,254 +164,236 @@ COMMON_CONFOUNDER_TERMS = [
 def inject_custom_css():
     """Injects lightweight responsive CSS ensuring clean PDF cards on PC and phone."""
     st.markdown(
-        """
-        <style>
-        /* Compact page padding so orthophotos get maximum width */
-        .block-container {
-            padding-top: 1.05rem !important;
-            padding-bottom: 2.5rem !important;
-            padding-left: 1rem !important;
-            padding-right: 1rem !important;
-            max-width: 1380px !important;
-        }
-        /* Subtle Croatian crimson top bar accent */
-        .eloo-topbar-accent {
-            height: 4px;
-            border-radius: 999px;
-            background: linear-gradient(90deg, #b91c1c 0%, #b91c1c 28%, #0f172a 28%, #0f172a 100%);
-            margin-bottom: 0.7rem;
-        }
-        .eloo-title {
-            font-size: 1.38rem;
-            font-weight: 800;
-            letter-spacing: -0.02em;
-            line-height: 1.2;
-            margin: 0;
-        }
-        .eloo-subtitle {
-            font-size: 0.85rem;
-            opacity: 0.78;
-            margin: 0.2rem 0 0.75rem 0;
-        }
-
-        /* KPI Summary Strip */
-        .eloo-kpi-grid {
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 10px;
-            margin-bottom: 0.85rem;
-        }
-        .eloo-kpi-card {
-            background: #f8fafc;
-            border: 1px solid #cbd5e1;
-            border-radius: 10px;
-            padding: 10px 12px;
-            color: #0f172a;
-        }
-        .eloo-kpi-lbl {
-            font-size: 0.72rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.03em;
-            color: #475569;
-        }
-        .eloo-kpi-val {
-            font-size: 1.25rem;
-            font-weight: 800;
-            color: #0f172a;
-            margin-top: 2px;
-            font-variant-numeric: tabular-nums;
-        }
-        .eloo-kpi-sub {
-            font-size: 0.74rem;
-            color: #64748b;
-            margin-top: 1px;
-        }
-
-        /* PDF-style Site Card */
-        .eloo-site-card {
-            background: #ffffff;
-            border: 1.2px solid #cbd5e1;
-            border-radius: 12px;
-            overflow: hidden;
-            margin-bottom: 0.35rem;
-            box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
-            color: #0f172a;
-        }
-        .eloo-site-hdr {
-            background: #0f172a;
-            color: #f8fafc;
-            padding: 11px 14px;
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-        }
-        .eloo-site-hdr-title {
-            font-size: 1.02rem;
-            font-weight: 800;
-            line-height: 1.25;
-        }
-        .eloo-site-hdr-sub {
-            font-size: 0.79rem;
-            color: #cbd5e1;
-            margin-top: 2px;
-        }
-        .eloo-gmaps-btn {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 36px;
-            padding: 6px 12px;
-            border-radius: 8px;
-            background: #0284c7;
-            color: #ffffff !important;
-            text-decoration: none !important;
-            font-size: 0.8rem;
-            font-weight: 700;
-            white-space: nowrap;
-        }
-        .eloo-gmaps-btn:hover { background: #0369a1; }
-
-        /* Metadata Box (matches PDF two bounded columns on PC, stacks on phone) */
-        .eloo-meta-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 10px 18px;
-            background: #f8fafc;
-            border-bottom: 1px solid #cbd5e1;
-            padding: 10px 14px;
-            font-size: 0.83rem;
-            line-height: 1.45;
-            color: #0f172a;
-        }
-        .eloo-meta-col {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-        }
-        .eloo-meta-col strong { color: #0f172a; }
-        .eloo-pill {
-            display: inline-block;
-            padding: 1px 8px;
-            border-radius: 999px;
-            font-size: 0.72rem;
-            font-weight: 700;
-            vertical-align: middle;
-            margin-left: 4px;
-        }
-        .eloo-pill-red { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
-        .eloo-pill-green { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
-        .eloo-pill-slate { background: #e2e8f0; color: #334155; border: 1px solid #cbd5e1; }
-
-        /* Multi-Year Gallery: Grid on PC, smooth touch-swipe on Phone */
-        .eloo-year-strip-wrap {
-            padding: 12px 14px 10px 14px;
-            background: #ffffff;
-        }
-        .eloo-year-strip {
-            display: grid;
-            grid-auto-flow: column;
-            grid-auto-columns: minmax(175px, 1fr);
-            gap: 10px;
-            overflow-x: auto;
-            -webkit-overflow-scrolling: touch;
-            scroll-snap-type: x proximity;
-            padding-bottom: 4px;
-        }
-        .eloo-yr-col {
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-            scroll-snap-align: start;
-        }
-        .eloo-img-box {
-            border-radius: 7px;
-            overflow: hidden;
-            border: 1.5px solid #94a3b8;
-            background: #f1f5f9;
-        }
-        .eloo-img-box.hot { border-color: #b91c1c; }
-        .eloo-img-cap {
-            padding: 4px 6px;
-            font-size: 0.73rem;
-            font-weight: 700;
-            text-align: center;
-            line-height: 1.25;
-            background: #f8fafc;
-            border-bottom: 1px solid #e2e8f0;
-            color: #334155;
-        }
-        .eloo-img-cap.hot { color: #b91c1c; background: #fef2f2; border-bottom-color: #fecaca; }
-        .eloo-img-cap.cool { color: #15803d; background: #f0fdf4; border-bottom-color: #bbf7d0; }
-        .eloo-img-box img {
-            width: 100%;
-            aspect-ratio: 1 / 1;
-            object-fit: cover;
-            display: block;
-        }
-        .eloo-cam-divider {
-            text-align: center;
-            font-size: 0.72rem;
-            font-weight: 800;
-            color: #0f766e;
-            border-top: 1px solid #0f766e;
-            border-bottom: 1px solid #0f766e;
-            padding: 2px 4px;
-            background: #f0fdf4;
-            border-radius: 3px;
-            white-space: nowrap;
-        }
-        .eloo-img-foot {
-            padding: 3px 6px;
-            font-size: 0.72rem;
-            font-weight: 700;
-            text-align: center;
-            color: #334155;
-            background: #f8fafc;
-            border-top: 1px solid #e2e8f0;
-            font-variant-numeric: tabular-nums;
-        }
-        .eloo-swipe-hint {
-            display: none;
-            font-size: 0.72rem;
-            color: #64748b;
-            text-align: center;
-            margin-top: 4px;
-        }
-        .eloo-top-link {
-            display: inline-block;
-            padding: 7px 14px;
-            border-radius: 8px;
-            border: 1px solid #cbd5e1;
-            background: #f8fafc;
-            color: #0f172a !important;
-            text-decoration: none !important;
-            font-size: 0.82rem;
-            font-weight: 700;
-        }
-
-        /* Bigger thumb-friendly buttons for mobile */
-        .stButton > button {
-            min-height: 42px;
-            border-radius: 8px;
-            font-weight: 700;
-        }
-
-        /* Tablet / Phone Responsive Breakpoints */
-        @media (max-width: 780px) {
-            .eloo-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            .eloo-meta-grid { grid-template-columns: 1fr; gap: 6px; }
-            .eloo-year-strip {
-                grid-auto-columns: minmax(215px, 78vw);
-            }
-            .eloo-swipe-hint { display: block; }
-            .eloo-site-hdr-title { font-size: 0.94rem; }
-            .eloo-gmaps-btn { width: 100%; }
-        }
-        </style>
-        """,
+        """<style>
+.block-container {
+    padding-top: 1.05rem !important;
+    padding-bottom: 2.5rem !important;
+    padding-left: 1rem !important;
+    padding-right: 1rem !important;
+    max-width: 1380px !important;
+}
+.eloo-topbar-accent {
+    height: 4px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #b91c1c 0%, #b91c1c 28%, #0f172a 28%, #0f172a 100%);
+    margin-bottom: 0.7rem;
+}
+.eloo-title {
+    font-size: 1.38rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+    margin: 0;
+}
+.eloo-subtitle {
+    font-size: 0.85rem;
+    opacity: 0.78;
+    margin: 0.2rem 0 0.75rem 0;
+}
+.eloo-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 0.85rem;
+}
+.eloo-kpi-card {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 10px 12px;
+    color: #0f172a;
+}
+.eloo-kpi-lbl {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #475569;
+}
+.eloo-kpi-val {
+    font-size: 1.25rem;
+    font-weight: 800;
+    color: #0f172a;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+}
+.eloo-kpi-sub {
+    font-size: 0.74rem;
+    color: #64748b;
+    margin-top: 1px;
+}
+.eloo-site-card {
+    background: #ffffff;
+    border: 1.2px solid #cbd5e1;
+    border-radius: 12px;
+    overflow: hidden;
+    margin-bottom: 0.35rem;
+    box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
+    color: #0f172a;
+}
+.eloo-site-hdr {
+    background: #0f172a;
+    color: #f8fafc;
+    padding: 11px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+.eloo-site-hdr-title {
+    font-size: 1.02rem;
+    font-weight: 800;
+    line-height: 1.25;
+}
+.eloo-site-hdr-sub {
+    font-size: 0.79rem;
+    color: #cbd5e1;
+    margin-top: 2px;
+}
+.eloo-gmaps-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: #0284c7;
+    color: #ffffff !important;
+    text-decoration: none !important;
+    font-size: 0.8rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.eloo-gmaps-btn:hover { background: #0369a1; }
+.eloo-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 18px;
+    background: #f8fafc;
+    border-bottom: 1px solid #cbd5e1;
+    padding: 10px 14px;
+    font-size: 0.83rem;
+    line-height: 1.45;
+    color: #0f172a;
+}
+.eloo-meta-col {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.eloo-meta-col strong { color: #0f172a; }
+.eloo-pill {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    vertical-align: middle;
+    margin-left: 4px;
+}
+.eloo-pill-red { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.eloo-pill-green { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+.eloo-pill-slate { background: #e2e8f0; color: #334155; border: 1px solid #cbd5e1; }
+.eloo-year-strip-wrap {
+    padding: 12px 14px 10px 14px;
+    background: #ffffff;
+}
+.eloo-year-strip {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(175px, 1fr);
+    gap: 10px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    padding-bottom: 4px;
+}
+.eloo-yr-col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    scroll-snap-align: start;
+}
+.eloo-img-box {
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1.5px solid #94a3b8;
+    background: #f1f5f9;
+}
+.eloo-img-box.hot { border-color: #b91c1c; }
+.eloo-img-cap {
+    padding: 4px 6px;
+    font-size: 0.73rem;
+    font-weight: 700;
+    text-align: center;
+    line-height: 1.25;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    color: #334155;
+}
+.eloo-img-cap.hot { color: #b91c1c; background: #fef2f2; border-bottom-color: #fecaca; }
+.eloo-img-cap.cool { color: #15803d; background: #f0fdf4; border-bottom-color: #bbf7d0; }
+.eloo-img-box img {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    object-fit: cover;
+    display: block;
+}
+.eloo-cam-divider {
+    text-align: center;
+    font-size: 0.72rem;
+    font-weight: 800;
+    color: #0f766e;
+    border-top: 1px solid #0f766e;
+    border-bottom: 1px solid #0f766e;
+    padding: 2px 4px;
+    background: #f0fdf4;
+    border-radius: 3px;
+    white-space: nowrap;
+}
+.eloo-img-foot {
+    padding: 3px 6px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-align: center;
+    color: #334155;
+    background: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+    font-variant-numeric: tabular-nums;
+}
+.eloo-swipe-hint {
+    display: none;
+    font-size: 0.72rem;
+    color: #64748b;
+    text-align: center;
+    margin-top: 4px;
+}
+.eloo-top-link {
+    display: inline-block;
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #0f172a !important;
+    text-decoration: none !important;
+    font-size: 0.82rem;
+    font-weight: 700;
+}
+.stButton > button {
+    min-height: 42px;
+    border-radius: 8px;
+    font-weight: 700;
+}
+@media (max-width: 780px) {
+    .eloo-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .eloo-meta-grid { grid-template-columns: 1fr; gap: 6px; }
+    .eloo-year-strip { grid-auto-columns: minmax(215px, 78vw); }
+    .eloo-swipe-hint { display: block; }
+    .eloo-site-hdr-title { font-size: 0.94rem; }
+    .eloo-gmaps-btn { width: 100%; }
+}
+</style>""",
         unsafe_allow_html=True,
     )
 
@@ -420,27 +402,59 @@ def inject_custom_css():
 # 3. CROATIAN FORMATTING & DATA NORMALIZATION HELPERS
 # ==============================================================================
 def _year_sort_key(yr_val) -> tuple:
+    """Extracts the first 4-digit year so epochs sort chronologically."""
     s = str(yr_val).strip()
     m = re.search(r"(\d{4})", s)
     return (int(m.group(1)), s) if m else (9999, s)
 
 
 def _norm_id_str(val) -> str:
+    """Normalizes cluster IDs (e.g., `7138.0` -> `'7138'`)."""
     s = str(val).strip()
     return s[:-2] if s.endswith(".0") else s
 
 
-def _fmt_hr_int(val) -> str:
+def _safe_float(val, default: float = 0.0) -> float:
+    """Converts a value to float safely, returning `default` for None/NaN/errors."""
     try:
+        if pd.isna(val):
+            return default
+        num = float(val)
+        return default if math.isnan(num) else num
+    except Exception:
+        return default
+
+
+def _fmt_hr_int(val) -> str:
+    """Formats integers with Croatian dot thousands separators (`4.003`)."""
+    try:
+        if pd.isna(val):
+            return "0"
         return f"{int(round(float(val))):,}".replace(",", ".")
     except Exception:
         return "0"
 
 
-def _fmt_hr_pct(val, decimals: int = 1) -> str:
+def _fmt_hr_float(val, decimals: int = 1) -> str:
+    """Formats floats in Croatian style (`1.234,5`)."""
     try:
+        if pd.isna(val):
+            return "0"
         num = float(val)
-        if np.isnan(num):
+        if math.isnan(num):
+            return "0"
+        return f"{num:,.{decimals}f}".replace(",", "\x01").replace(".", ",").replace("\x01", ".")
+    except Exception:
+        return "0"
+
+
+def _fmt_hr_pct(val, decimals: int = 1) -> str:
+    """Formats percentages in Croatian style (`57,3 %`) with a non-breaking space."""
+    try:
+        if pd.isna(val):
+            return "—"
+        num = float(val)
+        if math.isnan(num):
             return "—"
         if decimals <= 0:
             return f"{int(round(num))}\u00a0%"
@@ -450,16 +464,36 @@ def _fmt_hr_pct(val, decimals: int = 1) -> str:
 
 
 def _fmt_hr_year(yr_val) -> str:
+    """Formats DGU DOF50 labels (`2017_2018`, `2022`) into Croatian style (`2017./2018.`, `2022.`)."""
     s = str(yr_val).strip().replace("_", "/")
     parts = [p.strip() for p in s.split("/") if p.strip()]
     return "/".join(f"{p}." if p.isdigit() else p for p in parts) if parts else s
 
 
 def _fmt_hr_year_list(raw_list) -> str:
+    """Formats comma-separated survey epoch strings into Croatian style."""
+    if raw_list is None or (isinstance(raw_list, float) and math.isnan(raw_list)):
+        return "—"
     return ", ".join(_fmt_hr_year(t.strip()) for t in str(raw_list).split(",") if t.strip())
 
 
+def _normalize_county_label(raw_name, iso_code: str = "") -> str:
+    """Resolves official Croatian county names via ISO 3166-2:HR or English fallback."""
+    iso_clean = str(iso_code or "").strip().upper()
+    if iso_clean and iso_clean != "NONE" and iso_clean in HR_COUNTY_ISO_TO_HR:
+        return HR_COUNTY_ISO_TO_HR[iso_clean]
+    if raw_name is None or (isinstance(raw_name, float) and math.isnan(raw_name)):
+        return "Republika Hrvatska"
+    clean = re.sub(r"\s+", " ", str(raw_name)).strip()
+    if not clean:
+        return "Republika Hrvatska"
+    low_key = clean.lower()
+    stripped_key = re.sub(r"\s+county$", "", low_key).strip()
+    return HR_COUNTY_EN_TO_HR.get(low_key, HR_COUNTY_EN_TO_HR.get(stripped_key, clean))
+
+
 def _to_bool_series(series: pd.Series) -> pd.Series:
+    """Safely coerces boolean, numeric, or string Series to strict bool."""
     if pd.api.types.is_bool_dtype(series):
         return series.fillna(False).astype(bool)
     if pd.api.types.is_numeric_dtype(series):
@@ -467,7 +501,8 @@ def _to_bool_series(series: pd.Series) -> pd.Series:
     return series.fillna("").astype(str).str.strip().str.lower().isin({"true", "1", "yes", "da"})
 
 
-def _find_first_existing(candidates: tuple) -> Path:
+def _find_first_existing(candidates: tuple):
+    """Returns the first matching file path across `DATA_SEARCH_DIRS`, or None."""
     for d in DATA_SEARCH_DIRS:
         for fname in candidates:
             fp = d / fname
@@ -477,7 +512,7 @@ def _find_first_existing(candidates: tuple) -> Path:
 
 
 # ==============================================================================
-# 4. CACHED DATA LOADER & SIMPLIFIED B&W OSM GEOJSON LOADER
+# 4. CACHED DATA LOADER & SIMPLIFIED B&W OSM GEOJSON LOADER (D3-GEO CW WINDING)
 # ==============================================================================
 @st.cache_data(show_spinner="Učitavanje podataka...")
 def load_datasets() -> tuple:
@@ -507,28 +542,93 @@ def load_datasets() -> tuple:
             low_memory=False,
         )
 
-    # Consistent string normalization for joins and dropdowns
+    # Consistent string normalization for joins, map matching, and dropdowns
     for d in (df_m, df_t):
         d["_cid_str"] = d["cluster_id"].apply(_norm_id_str)
         if "corine_code" in d.columns:
             d["corine_code"] = (
-                d["corine_code"].fillna("0").astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+                d["corine_code"]
+                .fillna("0")
+                .astype(str)
+                .str.strip()
+                .str.replace(r"\.0$", "", regex=True)
+                .replace({"": "0", "nan": "0", "None": "0", "<NULL>": "0"})
             )
+        else:
+            d["corine_code"] = "0"
+
         if "county_hr" in d.columns:
-            d["county_hr"] = d["county_hr"].fillna("Republika Hrvatska").astype(str).str.strip()
+            d["county_hr"] = d["county_hr"].apply(lambda v: _normalize_county_label(v))
+        else:
+            d["county_hr"] = "Republika Hrvatska"
+
         if "municipality_hr" in d.columns:
             d["municipality_hr"] = d["municipality_hr"].fillna("Nepoznata JLS").astype(str).str.strip()
+        else:
+            d["municipality_hr"] = "Nepoznata JLS"
 
-    # Numeric & bool hygiene
-    df_m["is_actionable_latest"] = _to_bool_series(df_m["is_actionable_latest"])
-    df_m["latest_certainty_pct"] = pd.to_numeric(df_m["latest_certainty_pct"], errors="coerce").fillna(0.0)
+        if "corine_name_hr" not in d.columns:
+            d["corine_name_hr"] = d["corine_code"].map(lambda c: f"CORINE klasa {c}")
+
+    # Master numeric & boolean hygiene
+    if "is_actionable_latest" in df_m.columns:
+        df_m["is_actionable_latest"] = _to_bool_series(df_m["is_actionable_latest"])
+    else:
+        df_m["is_actionable_latest"] = False
+
+    df_m["latest_certainty_pct"] = pd.to_numeric(df_m.get("latest_certainty_pct", 0.0), errors="coerce").fillna(0.0)
+    df_m["latest_area_m2"] = pd.to_numeric(df_m.get("latest_area_m2", 0.0), errors="coerce").fillna(0.0)
+    df_m["corine_threshold_pct"] = pd.to_numeric(df_m.get("corine_threshold_pct", 50.0), errors="coerce").fillna(50.0)
+    if "peak_area_m2" in df_m.columns:
+        df_m["peak_area_m2"] = pd.to_numeric(df_m["peak_area_m2"], errors="coerce").fillna(df_m["latest_area_m2"])
+    if "latest_pile_count" in df_m.columns:
+        df_m["latest_pile_count"] = pd.to_numeric(df_m["latest_pile_count"], errors="coerce").fillna(0).astype(int)
+    if "has_area_decreased" in df_m.columns:
+        df_m["has_area_decreased"] = _to_bool_series(df_m["has_area_decreased"])
+    for opt_num_col in ("prev_area_m2", "area_change_vs_prev_m2", "area_change_vs_prev_pct"):
+        if opt_num_col in df_m.columns:
+            df_m[opt_num_col] = pd.to_numeric(df_m[opt_num_col], errors="coerce")
+
+    # Timeline numeric & boolean hygiene
+    if "is_waste_detected" in df_t.columns:
+        df_t["is_waste_detected"] = _to_bool_series(df_t["is_waste_detected"])
+    else:
+        df_t["is_waste_detected"] = False
+    for tl_num_col in (
+        "composite_certainty_pct",
+        "estimated_area_m2",
+        "aw_out1_global_waste_prob",
+        "skyclip_out1_global_waste_prob",
+        "aw_out3_cam_global_max",
+    ):
+        if tl_num_col in df_t.columns:
+            df_t[tl_num_col] = pd.to_numeric(df_t[tl_num_col], errors="coerce").fillna(0.0)
+    if "aw_out11_area_m2_elbow" in df_t.columns:
+        df_t["aw_out11_area_m2_elbow"] = pd.to_numeric(df_t["aw_out11_area_m2_elbow"], errors="coerce")
+
+    source_info = f"{m_fp.name} ({_fmt_hr_int(len(df_m))} lokacija)"
+    return df_m, df_t, source_info
+
+
+def _ring_signed_area(ring: list) -> float:
+    """Computes twice the signed shoelace area of a lon/lat ring (>0 = CCW, <0 = CW)."""
+    if len(ring) < 3:
+        return 0.0
+    total = 0.0
+    for i in range(len(ring) - 1):
+        x1, y1 = ring[i][0], ring[i][1]
+        x2, y2 = ring[i + 1][0], ring[i + 1][1]
+        total += (x1 * y2) - (x2 * y1)
+    return total
+
+
 def _ensure_d3_cw_winding(geom: dict) -> dict:
     """
     Guarantees **d3-geo spherical winding** required by Plotly `go.Choropleth`
     (opposite of RFC 7946):
       - Exterior rings: CLOCKWISE (negative shoelace area in lon/lat)
       - Interior hole rings: COUNTER-CLOCKWISE (positive shoelace area)
-    Prevents missing polygons and full-canvas black fills on selection.
+    Prevents missing polygons (e.g., Zadarska županija) and full-canvas black fills.
     """
     def _fix_poly(rings: list) -> list:
         if not rings:
@@ -546,9 +646,9 @@ def _ensure_d3_cw_winding(geom: dict) -> dict:
                 if idx == 0:
                     return []
                 continue
-            if idx == 0 and area2 > 0:
+            if idx == 0 and area2 > 0.0:
                 pts.reverse()
-            elif idx > 0 and area2 < 0:
+            elif idx > 0 and area2 < 0.0:
                 pts.reverse()
             out.append(pts)
         return out
@@ -563,25 +663,37 @@ def _ensure_d3_cw_winding(geom: dict) -> dict:
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def load_croatia_adm1_geojson() -> dict:
+def load_croatia_adm1_geojson():
     """
     Loads local simplified `hrv_adm1_simplified.geojson` (~60–220 KB) and
     rewinds rings to d3-geo clockwise exterior winding in memory so even older
     RFC 7946 GeoJSON exports render accurately inside Plotly `go.Choropleth`.
     """
+    def _normalize_features(raw_features: list) -> list:
+        valid_features = []
+        for feat in raw_features:
+            props = dict(feat.get("properties") or {})
+            iso_code = str(props.get("shapeISO") or props.get("ISO_3166_2") or "").strip().upper()
+            raw_county = props.get("county_hr") or props.get("shapeName") or props.get("name") or ""
+            county_hr = _normalize_county_label(raw_county, iso_code=iso_code)
+            geom = feat.get("geometry")
+            if not geom or not county_hr or county_hr == "Republika Hrvatska":
+                continue
+            fixed_geom = _ensure_d3_cw_winding(geom)
+            if fixed_geom.get("coordinates"):
+                valid_features.append({
+                    "type": "Feature",
+                    "id": county_hr,
+                    "properties": {"county_hr": county_hr, "shapeISO": iso_code},
+                    "geometry": fixed_geom,
+                })
+        return valid_features
+
     local_fp = _find_first_existing((GEOJSON_FILE,))
     if local_fp is not None:
         try:
             gj = json.loads(local_fp.read_text(encoding="utf-8"))
-            valid_features = []
-            for feat in gj.get("features", []):
-                geom = feat.get("geometry")
-                if not geom:
-                    continue
-                fixed_geom = _ensure_d3_cw_winding(geom)
-                if fixed_geom.get("coordinates"):
-                    feat["geometry"] = fixed_geom
-                    valid_features.append(feat)
+            valid_features = _normalize_features(gj.get("features", []))
             if valid_features:
                 return {"type": "FeatureCollection", "features": valid_features}
         except Exception:
@@ -599,28 +711,11 @@ def load_croatia_adm1_geojson() -> dict:
         with urllib.request.urlopen(urllib.request.Request(dl_url, headers=headers), timeout=45) as resp:
             raw_gj = json.loads(resp.read().decode("utf-8"))
 
-        features = []
-        for feat in raw_gj.get("features", []):
-            props = feat.get("properties") or {}
-            iso_code = str(props.get("shapeISO") or "").strip().upper()
-            county_hr = HR_COUNTY_ISO_TO_HR.get(iso_code, "")
-            if not county_hr:
-                raw_name = re.sub(r"\s+", " ", str(props.get("shapeName") or "")).strip()
-                low_key = raw_name.lower()
-                stripped_key = re.sub(r"\s+county$", "", low_key).strip()
-                county_hr = HR_COUNTY_EN_TO_HR.get(low_key, HR_COUNTY_EN_TO_HR.get(stripped_key, raw_name))
-            geom = feat.get("geometry")
-            if geom and county_hr:
-                fixed_geom = _ensure_d3_cw_winding(geom)
-                if fixed_geom.get("coordinates"):
-                    features.append({
-                        "type": "Feature",
-                        "id": county_hr,
-                        "properties": {"county_hr": county_hr, "shapeISO": iso_code},
-                        "geometry": fixed_geom,
-                    })
+        valid_features = _normalize_features(raw_gj.get("features", []))
+        if not valid_features:
+            return None
 
-        slim_gj = {"type": "FeatureCollection", "features": features}
+        slim_gj = {"type": "FeatureCollection", "features": valid_features}
         save_dir = Path("./github_export")
         if save_dir.exists():
             try:
@@ -698,6 +793,7 @@ def build_bw_county_map(
                 unselected=dict(marker=dict(opacity=1.0)),
                 hovertext=hover_texts,
                 hoverinfo="text",
+                hoverlabel=dict(bgcolor="#0f172a", font_color="#ffffff", bordercolor="#0f172a"),
                 customdata=all_counties,
             )
         ]
@@ -847,6 +943,28 @@ def fetch_year_thumbnail_pair(source_chunk: str, file_name: str, rel_aw_overlay_
 # ==============================================================================
 # 7. PDF-STYLE SITE CARD RENDERER (PAIRED RGB + CAM ON BOTH PC & PHONE)
 # ==============================================================================
+def _build_trend_badge_html(site_row: pd.Series) -> str:
+    """Formats the longitudinal dump-size change pill badge when data exists."""
+    trend_code = str(site_row.get("area_trend_code", "") or "").strip()
+    pct_val = site_row.get("area_change_vs_prev_pct")
+    has_pct = pct_val is not None and not pd.isna(pct_val)
+
+    if trend_code == "REMEDIATED_ZERO":
+        return '<span class="eloo-pill eloo-pill-green">0 m² (-100\u00a0%)</span>'
+    if trend_code == "SHRUNK_SIGNIFICANT":
+        lbl = _fmt_hr_pct(pct_val, 0) if has_pct else "Smanjeno"
+        return f'<span class="eloo-pill eloo-pill-green">{html.escape(lbl)}</span>'
+    if trend_code == "EXPANDED_OR_NEW":
+        if has_pct:
+            sign = "+" if float(pct_val) > 0 else ""
+            return f'<span class="eloo-pill eloo-pill-red">{html.escape(sign + _fmt_hr_pct(pct_val, 0))}</span>'
+        return ""
+    if trend_code == "STABLE_SIZE" and has_pct:
+        sign = "+" if float(pct_val) > 0 else ""
+        return f'<span class="eloo-pill eloo-pill-slate">{html.escape(sign + _fmt_hr_pct(pct_val, 0))}</span>'
+    return ""
+
+
 def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
     """Renders one complete, touch-friendly PDF-style site card with all survey epochs."""
     cid = html.escape(_norm_id_str(site_row["cluster_id"]))
@@ -854,26 +972,33 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
     muni_hr = html.escape(str(site_row.get("municipality_hr", "Nepoznata JLS")))
     corine_code = html.escape(str(site_row.get("corine_code", "0")))
     corine_name = html.escape(str(site_row.get("corine_name_hr", "")))
-    traj_hr = html.escape(str(site_row.get("trajectory_hr", "")))
+    traj_hr = html.escape(str(site_row.get("trajectory_hr", "—")))
     years_disp = html.escape(_fmt_hr_year_list(site_row.get("years_observed_list", "")))
-    years_cnt = int(site_row.get("years_observed_count", len(tl_df)))
+    years_cnt_raw = site_row.get("years_observed_count")
+    years_cnt = int(years_cnt_raw) if (years_cnt_raw is not None and pd.notna(years_cnt_raw)) else len(tl_df)
     latest_yr_disp = html.escape(_fmt_hr_year(site_row.get("latest_year", "")))
 
-    cert_pct = float(site_row.get("latest_certainty_pct", 0.0))
-    thresh_pct = float(site_row.get("corine_threshold_pct", 50.0))
-    area_m2 = float(site_row.get("latest_area_m2", 0.0))
-    piles = int(site_row.get("latest_pile_count", 0)) if pd.notna(site_row.get("latest_pile_count")) else 0
+    cert_pct = _safe_float(site_row.get("latest_certainty_pct"), 0.0)
+    thresh_pct = _safe_float(site_row.get("corine_threshold_pct"), 50.0)
+    area_m2 = _safe_float(site_row.get("latest_area_m2"), 0.0)
+    piles = int(_safe_float(site_row.get("latest_pile_count"), 0.0))
     is_act = bool(site_row.get("is_actionable_latest", False))
-    sky_ctx = html.escape(str(site_row.get("latest_skyclip_context_hr", "Uočeni elementi u okolišu: mješovito okruženje.")))
+    raw_ctx = site_row.get("latest_skyclip_context_hr")
+    sky_ctx_txt = (
+        str(raw_ctx).strip()
+        if (raw_ctx is not None and pd.notna(raw_ctx) and str(raw_ctx).strip())
+        else "Uočeni elementi u okolišu: mješovito okruženje."
+    )
+    sky_ctx = html.escape(sky_ctx_txt)
 
     lat_v = site_row.get("centroid_lat")
     lon_v = site_row.get("centroid_lon")
     coords_str = (
         f"{float(lat_v):.5f}° N, {float(lon_v):.5f}° E"
-        if (pd.notna(lat_v) and pd.notna(lon_v))
+        if (lat_v is not None and lon_v is not None and pd.notna(lat_v) and pd.notna(lon_v))
         else "N/A"
     )
-    gmaps_url = str(site_row.get("google_maps_satellite_url", "")).strip()
+    gmaps_url = str(site_row.get("google_maps_satellite_url", "") or "").strip()
     gmaps_html = (
         f'<a class="eloo-gmaps-btn" href="{html.escape(gmaps_url, quote=True)}" target="_blank" rel="noopener noreferrer">'
         f'Google Karte (Satelit) ↗</a>'
@@ -889,8 +1014,29 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
     area_line_html = (
         f'{_fmt_hr_int(area_m2)} m² ({html.escape(LABELS["hotspots_label"])}: {piles})'
         if is_act or area_m2 > 0.0
-        else '0 m² (ispod praga)'
+        else "0 m² (ispod praga)"
     )
+    trend_badge_html = _build_trend_badge_html(site_row)
+
+    # Sort all available survey years chronologically and fetch paired RGB + CAM thumbnails
+    if not tl_df.empty and "image_year" in tl_df.columns:
+        tl_sorted = tl_df.copy()
+        tl_sorted["_yr_key"] = tl_sorted["image_year"].apply(_year_sort_key)
+        tl_sorted = tl_sorted.sort_values("_yr_key", ascending=True).reset_index(drop=True)
+    else:
+        tl_sorted = pd.DataFrame()
+
+    year_cols_html = []
+    for _, yr_row in tl_sorted.iterrows():
+        yr_lbl = html.escape(_fmt_hr_year(yr_row.get("image_year", "")))
+        yr_cert = _safe_float(yr_row.get("composite_certainty_pct"), 0.0)
+        yr_area = _safe_float(yr_row.get("estimated_area_m2"), 0.0)
+        yr_det = bool(yr_row.get("is_waste_detected", False))
+
+        src_chunk = "" if pd.isna(yr_row.get("source_chunk")) else str(yr_row.get("source_chunk", "")).strip()
+        f_name = "" if pd.isna(yr_row.get("file_name")) else str(yr_row.get("file_name", "")).strip()
+        aw_rel = "" if pd.isna(yr_row.get("rel_aw_overlay_path")) else str(yr_row.get("rel_aw_overlay_path", "")).strip()
+        raw_uri, cam_uri = fetch_year_thumbnail_pair(src_chunk, f_name, aw_rel)
 
         cls_box = "hot" if yr_det else ""
         cls_cap = "hot" if yr_det else "cool"
@@ -907,15 +1053,15 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
 
         year_cols_html.append(
             f'<div class="eloo-yr-col">'
-            f'  <div class="eloo-img-box {cls_box}">'
-            f'    <div class="eloo-img-cap {cls_cap}">Snimka {yr_lbl}<br>{cap_status}</div>'
-            f'    <img src="{raw_uri}" alt="Ortofoto {yr_lbl}" loading="lazy"/>'
-            f'  </div>'
-            f'  <div class="eloo-cam-divider">{html.escape(LABELS["divider_cam"])}</div>'
-            f'  <div class="eloo-img-box {cls_box}">'
-            f'    <img src="{cam_uri}" alt="CAM {yr_lbl}" loading="lazy"/>'
-            f'    <div class="eloo-img-foot">{html.escape(foot_lbl)}</div>'
-            f'  </div>'
+            f'<div class="eloo-img-box {cls_box}">'
+            f'<div class="eloo-img-cap {cls_cap}">Snimka {yr_lbl}<br>{cap_status}</div>'
+            f'<img src="{raw_uri}" alt="Ortofoto {yr_lbl}" loading="lazy"/>'
+            f'</div>'
+            f'<div class="eloo-cam-divider">{html.escape(LABELS["divider_cam"])}</div>'
+            f'<div class="eloo-img-box {cls_box}">'
+            f'<img src="{cam_uri}" alt="CAM {yr_lbl}" loading="lazy"/>'
+            f'<div class="eloo-img-foot">{html.escape(foot_lbl)}</div>'
+            f'</div>'
             f'</div>'
         )
 
@@ -923,49 +1069,49 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
 
     card_html = (
         f'<div class="eloo-site-card">'
-        f'  <div class="eloo-site-hdr">'
-        f'    <div>'
-        f'      <div class="eloo-site-hdr-title">ID {cid} — {muni_hr} ({county_hr}) {status_pill}</div>'
-        f'      <div class="eloo-site-hdr-sub">Koordinate: {html.escape(coords_str)}</div>'
-        f'    </div>'
-        f'    {gmaps_html}'
-        f'  </div>'
-        f'  <div class="eloo-meta-grid">'
-        f'    <div class="eloo-meta-col">'
-        f'      <div>• <strong>Pokrov zemljišta (CORINE):</strong> CLC {corine_code} – {corine_name}</div>'
-        f'      <div>• <strong>Višegodišnji status:</strong> {traj_hr}</div>'
-        f'      <div>• <strong>Godine snimanja ({years_cnt}):</strong> {years_disp}</div>'
-        f'    </div>'
-        f'    <div class="eloo-meta-col">'
-        f'      <div>• <strong>{html.escape(LABELS["certainty"])} ({latest_yr_disp}):</strong> '
-        f'        {_fmt_hr_pct(cert_pct, 1)} (prag CORINE: {_fmt_hr_pct(thresh_pct, 1)})</div>'
-        f'      <div>• <strong>{html.escape(LABELS["area_label"])}:</strong> '
-        f'        {area_line_html} {trend_badge_html}</div>'
-        f'      <div>• <strong>{html.escape(LABELS["context_label"])}:</strong> {sky_ctx}</div>'
-        f'    </div>'
-        f'  </div>'
-        f'  <div class="eloo-year-strip-wrap">'
-        f'    <div class="eloo-year-strip">{strip_inner}</div>'
-        f'    <div class="eloo-swipe-hint">← Povucite prstom lijevo/desno za ostale godine →</div>'
-        f'  </div>'
+        f'<div class="eloo-site-hdr">'
+        f'<div>'
+        f'<div class="eloo-site-hdr-title">ID {cid} — {muni_hr} ({county_hr}) {status_pill}</div>'
+        f'<div class="eloo-site-hdr-sub">Koordinate: {html.escape(coords_str)}</div>'
+        f'</div>'
+        f'{gmaps_html}'
+        f'</div>'
+        f'<div class="eloo-meta-grid">'
+        f'<div class="eloo-meta-col">'
+        f'<div>• <strong>Pokrov zemljišta (CORINE):</strong> CLC {corine_code} – {corine_name}</div>'
+        f'<div>• <strong>Višegodišnji status:</strong> {traj_hr}</div>'
+        f'<div>• <strong>Godine snimanja ({years_cnt}):</strong> {years_disp}</div>'
+        f'</div>'
+        f'<div class="eloo-meta-col">'
+        f'<div>• <strong>{html.escape(LABELS["certainty"])} ({latest_yr_disp}):</strong> '
+        f'{_fmt_hr_pct(cert_pct, 1)} (prag CORINE: {_fmt_hr_pct(thresh_pct, 1)})</div>'
+        f'<div>• <strong>{html.escape(LABELS["area_label"])}:</strong> '
+        f'{area_line_html} {trend_badge_html}</div>'
+        f'<div>• <strong>{html.escape(LABELS["context_label"])}:</strong> {sky_ctx}</div>'
+        f'</div>'
+        f'</div>'
+        f'<div class="eloo-year-strip-wrap">'
+        f'<div class="eloo-year-strip">{strip_inner}</div>'
+        f'<div class="eloo-swipe-hint">← Povucite prstom lijevo/desno za ostale godine →</div>'
+        f'</div>'
         f'</div>'
     )
     st.markdown(card_html, unsafe_allow_html=True)
 
     # Collapsed per-site technical expander for analysts (keeps main UI calm)
     with st.expander(f"Tehnički detalji modela — ID {cid}", expanded=False):
-        latest_row = tl_sorted.iloc[-1] if not tl_sorted.empty else pd.Series()
+        latest_row = tl_sorted.iloc[-1] if not tl_sorted.empty else pd.Series(dtype=object)
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("AerialWaste (zadnja)", _fmt_hr_pct(float(latest_row.get("aw_out1_global_waste_prob", 0.0)) * 100.0, 1))
-        c2.metric("SkyCLIP (zadnja)", _fmt_hr_pct(float(latest_row.get("skyclip_out1_global_waste_prob", 0.0)) * 100.0, 1))
-        c3.metric("CAM maksimum", f"{float(latest_row.get('aw_out3_cam_global_max', 0.0)):.2f}")
-        peak_m2 = site_row.get("peak_area_m2", area_m2)
+        c1.metric("AerialWaste (zadnja)", _fmt_hr_pct(_safe_float(latest_row.get("aw_out1_global_waste_prob"), 0.0) * 100.0, 1))
+        c2.metric("SkyCLIP (zadnja)", _fmt_hr_pct(_safe_float(latest_row.get("skyclip_out1_global_waste_prob"), 0.0) * 100.0, 1))
+        c3.metric("CAM maksimum", f"{_safe_float(latest_row.get('aw_out3_cam_global_max'), 0.0):.2f}")
+        peak_m2 = _safe_float(site_row.get("peak_area_m2"), area_m2)
         c4.metric("Povijesni maksimum", f"{_fmt_hr_int(peak_m2)} m²")
         details_parts = []
-        if "latest_agreement_hr" in site_row:
+        if "latest_agreement_hr" in site_row and pd.notna(site_row["latest_agreement_hr"]):
             details_parts.append(f"Suglasnost modela: **{site_row['latest_agreement_hr']}**")
         raw_aw_m2 = latest_row.get("aw_out11_area_m2_elbow")
-        if pd.notna(raw_aw_m2):
+        if raw_aw_m2 is not None and pd.notna(raw_aw_m2):
             details_parts.append(f"Sirova AW površina (prije praga): **{_fmt_hr_int(raw_aw_m2)} m²**")
         if details_parts:
             st.caption(" • ".join(details_parts))
@@ -980,7 +1126,6 @@ def _init_state():
         "selected_muni": "ALL",
         "map_reset_ver": 0,
         "page_idx": 0,
-        "size_preset_m2": 0,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -1006,7 +1151,7 @@ def _reset_filters_page():
     st.session_state["page_idx"] = 0
 
 
-def _extract_clicked_county(sel_event) -> str:
+def _extract_clicked_county(sel_event):
     """Safely extracts `county_hr` from Streamlit Plotly `on_select` return object."""
     if sel_event is None:
         return None
@@ -1050,6 +1195,11 @@ def main():
         st.stop()
 
     geojson_adm1 = load_croatia_adm1_geojson()
+    geo_counties = (
+        [f["properties"]["county_hr"] for f in geojson_adm1.get("features", [])]
+        if geojson_adm1 and geojson_adm1.get("features")
+        else []
+    )
 
     # ==========================================================================
     # LEFT COLLAPSIBLE FILTER TAB (`st.sidebar`)
@@ -1062,7 +1212,7 @@ def main():
             help="Sakriva gornje sažetke i ostavlja maksimum prostora za snimke. Za skrivanje cijelog izbornika kliknite strelicu « na vrhu.",
         )
 
-        # --- Primary Filter 1: PDF-calibrated certainty threshold ---
+        # --- Primary Filter 1: PDF-calibrated certainty threshold & slider ---
         st.markdown("---")
         pdf_thresh_only = st.toggle(
             "Samo iznad PDF praga (CORINE prag)",
@@ -1077,11 +1227,12 @@ def main():
             value=0,
             step=1,
             on_change=_reset_filters_page,
-            help="Ostavite 0 % kako bi se prikazale sve lokacije u odabranom rasponu ili podignite klizač za stroži odabir.",
+            help="Ostavite 0 % za prikaz svih lokacija u odabranom rasponu ili podignite klizač za stroži odabir.",
         )
 
-        # --- Primary Filter 2: Area size (m²) ---
-        max_area_data = int(max(1000, math.ceil(float(df_master["latest_area_m2"].max()) / 100.0) * 100))
+        # --- Primary Filter 2: Area size (m²) & sorting ---
+        max_area_raw = df_master["latest_area_m2"].max()
+        max_area_data = int(max(1000, math.ceil(_safe_float(max_area_raw, 1000.0) / 100.0) * 100))
         slider_cap = min(max_area_data, 20000)
         min_area_m2 = st.slider(
             "Min. aktivirana površina (m²)",
@@ -1099,30 +1250,8 @@ def main():
             on_change=_reset_filters_page,
             help="Odaberite 'Sigurnost skenera (%)' kako biste lakše pregledali granične lokacije tik ispod praga.",
         )
-        min_cert_pct = st.slider(
-            f"Min. {LABELS['certainty'].lower()} (%)",
-            min_value=0,
-            max_value=100,
-            value=0,
-            step=1,
-            on_change=_reset_filters_page,
-            help="Ostavite 0 % kako bi vrijedio točan CORINE prag iz PDF-a ili podignite klizač za stroži odabir.",
-        )
 
-        # --- Primary Filter 2: Area size (m²) ---
-        max_area_data = int(max(1000, math.ceil(float(df_master["latest_area_m2"].max()) / 100.0) * 100))
-        slider_cap = min(max_area_data, 20000)
-        min_area_m2 = st.slider(
-            "Min. aktivirana površina (m²)",
-            min_value=0,
-            max_value=slider_cap,
-            value=0,
-            step=100,
-            on_change=_reset_filters_page,
-            help="Prikaz je sortiran od najveće prema manjoj površini.",
-        )
-
-        # Pre-filter base pool by certainty & size so B&W county map counts reflect live criteria!
+        # Pre-filter base pool by certainty & size so B&W county map counts reflect live criteria
         base_mask = pd.Series(True, index=df_master.index)
         if pdf_thresh_only:
             base_mask &= df_master["is_actionable_latest"]
@@ -1220,12 +1349,13 @@ def main():
                     st.session_state["selected_county"] = clicked_county
                 st.session_state["selected_muni"] = "ALL"
                 st.session_state["page_idx"] = 0
-                # Reset Plotly widget selection so unselected counties never darken
-                # and clicking the same county again cleanly toggles it off
                 st.session_state["map_reset_ver"] += 1
                 st.rerun()
 
-        all_county_options = ["Sve županije"] + sorted(df_master["county_hr"].unique().tolist())
+        # Keep both dataset counties and map polygon counties selectable
+        all_county_options = ["Sve županije"] + sorted(
+            set(df_master["county_hr"].unique().tolist()) | set(geo_counties)
+        )
         cur_county_disp = (
             "Sve županije"
             if st.session_state["selected_county"] == "ALL"
@@ -1235,10 +1365,11 @@ def main():
             cur_county_disp = "Sve županije"
             st.session_state["selected_county"] = "ALL"
 
+        # Sync selectbox widget state cleanly so map clicks / clear buttons stay in sync
+        st.session_state["county_selectbox_val"] = cur_county_disp
         st.selectbox(
             "Županija",
             options=all_county_options,
-            index=all_county_options.index(cur_county_disp),
             key="county_selectbox_val",
             on_change=_on_county_select_change,
             format_func=lambda c: (
@@ -1271,10 +1402,10 @@ def main():
             cur_muni_disp = "Svi gradovi i općine"
             st.session_state["selected_muni"] = "ALL"
 
+        st.session_state["muni_selectbox_val"] = cur_muni_disp
         st.selectbox(
             "Grad / Općina (JLS)",
             options=muni_options,
-            index=muni_options.index(cur_muni_disp),
             key="muni_selectbox_val",
             on_change=_on_muni_select_change,
             format_func=lambda m: (
@@ -1303,6 +1434,22 @@ def main():
         if view_mode.startswith("Lista"):
             cards_per_page = st.selectbox(
                 "Lokacija po stranici",
+                options=[1, 3, 5, 8],
+                index=1,
+                on_change=_reset_filters_page,
+            )
+        else:
+            cards_per_page = 1
+
+        st.caption(f"Izvor: {source_info}")
+
+    # ==========================================================================
+    # APPLY FINAL JLS FILTER & SORT
+    # ==========================================================================
+    df_filtered = df_county_scope.copy()
+    if st.session_state["selected_muni"] != "ALL":
+        df_filtered = df_filtered[df_filtered["municipality_hr"] == st.session_state["selected_muni"]]
+
     if sort_mode.startswith("Sigurnost"):
         df_filtered = df_filtered.sort_values(
             ["latest_certainty_pct", "latest_area_m2"],
@@ -1343,38 +1490,23 @@ def main():
             if sort_mode.startswith("Sigurnost")
             else "Sortirano od najveće (m²)"
         )
-        st.markdown(
-            f"""
-            <div class="eloo-kpi-grid">
-              <div class="eloo-kpi-card">
-                <div class="eloo-kpi-lbl">Prikazano lokacija</div>
-                <div class="eloo-kpi-val">{_fmt_hr_int(len(df_filtered))}</div>
-                <div class="eloo-kpi-sub">{html.escape(thresh_sub)}</div>
-              </div>
-              <div class="eloo-kpi-card">
-                <div class="eloo-kpi-lbl">Ukupna aktivirana površina</div>
-                <div class="eloo-kpi-val">{f"{total_ha:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")} ha</div>
-                <div class="eloo-kpi-sub">{html.escape(area_sub)}</div>
-              </div>
-              <div class="eloo-kpi-card">
-                <div class="eloo-kpi-lbl">Ukupna aktivirana površina</div>
-                <div class="eloo-kpi-val">{f"{total_ha:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")} ha</div>
-                <div class="eloo-kpi-sub">Sortirano od najveće (m²)</div>
-              </div>
-              <div class="eloo-kpi-card">
-                <div class="eloo-kpi-lbl">Smanjena površina / 0 m²</div>
-                <div class="eloo-kpi-val">{_fmt_hr_int(n_dec)}</div>
-                <div class="eloo-kpi-sub">Pad ≥ 15 % vs. prethodna snimka</div>
-              </div>
-              <div class="eloo-kpi-card">
-                <div class="eloo-kpi-lbl">Aktivno područje</div>
-                <div class="eloo-kpi-val" style="font-size:1.0rem;line-height:1.3;">{html.escape(scope_lbl)}</div>
-                <div class="eloo-kpi-sub">Otvorite/zatvorite filtre lijevo</div>
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        kpi_html = (
+            '<div class="eloo-kpi-grid">'
+            f'<div class="eloo-kpi-card"><div class="eloo-kpi-lbl">Prikazano lokacija</div>'
+            f'<div class="eloo-kpi-val">{_fmt_hr_int(len(df_filtered))}</div>'
+            f'<div class="eloo-kpi-sub">{html.escape(thresh_sub)}</div></div>'
+            f'<div class="eloo-kpi-card"><div class="eloo-kpi-lbl">Ukupna aktivirana površina</div>'
+            f'<div class="eloo-kpi-val">{_fmt_hr_float(total_ha, 1)} ha</div>'
+            f'<div class="eloo-kpi-sub">{html.escape(area_sub)}</div></div>'
+            f'<div class="eloo-kpi-card"><div class="eloo-kpi-lbl">Smanjena površina / 0 m²</div>'
+            f'<div class="eloo-kpi-val">{_fmt_hr_int(n_dec)}</div>'
+            f'<div class="eloo-kpi-sub">Pad ≥ 15 % vs. prethodna snimka</div></div>'
+            f'<div class="eloo-kpi-card"><div class="eloo-kpi-lbl">Aktivno područje</div>'
+            f'<div class="eloo-kpi-val" style="font-size:1.0rem;line-height:1.3;">{html.escape(scope_lbl)}</div>'
+            f'<div class="eloo-kpi-sub">Otvorite/zatvorite filtre lijevo</div></div>'
+            '</div>'
         )
+        st.markdown(kpi_html, unsafe_allow_html=True)
 
     total_items = len(df_filtered)
     if total_items == 0:
@@ -1387,7 +1519,6 @@ def main():
     start_i = p_idx * cards_per_page
     end_i = min(total_items, start_i + cards_per_page)
 
-    # Top pagination & touch-friendly button navigation
     def _render_pager(key_prefix: str):
         c_prev, c_info, c_next = st.columns([1.2, 2.2, 1.2])
         with c_prev:
@@ -1408,7 +1539,7 @@ def main():
 
     _render_pager("top")
 
-    # Slice timeline strictly for the 1–8 visible site cards on this page
+    # Slice timeline strictly for the visible site cards on this page
     df_page = df_filtered.iloc[start_i:end_i]
     page_cids = set(df_page["_cid_str"].tolist())
     df_tl_page = df_timeline[df_timeline["_cid_str"].isin(page_cids)]

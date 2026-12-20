@@ -522,32 +522,17 @@ def load_datasets() -> tuple:
     # Numeric & bool hygiene
     df_m["is_actionable_latest"] = _to_bool_series(df_m["is_actionable_latest"])
     df_m["latest_certainty_pct"] = pd.to_numeric(df_m["latest_certainty_pct"], errors="coerce").fillna(0.0)
-    df_m["latest_area_m2"] = pd.to_numeric(df_m["latest_area_m2"], errors="coerce").fillna(0.0)
-    if "corine_threshold_pct" in df_m.columns:
-        df_m["corine_threshold_pct"] = pd.to_numeric(df_m["corine_threshold_pct"], errors="coerce").fillna(50.0)
-    if "has_area_decreased" in df_m.columns:
-        df_m["has_area_decreased"] = _to_bool_series(df_m["has_area_decreased"])
-
-    df_t["is_waste_detected"] = _to_bool_series(df_t["is_waste_detected"])
-    df_t["composite_certainty_pct"] = pd.to_numeric(df_t["composite_certainty_pct"], errors="coerce").fillna(0.0)
-    df_t["estimated_area_m2"] = pd.to_numeric(df_t["estimated_area_m2"], errors="coerce").fillna(0.0)
-    df_t["_yr_key"] = df_t["image_year"].apply(_year_sort_key)
-
-    return df_m, df_t, f"{m_fp.name} / {t_fp.name}"
-
-
-def _ring_signed_area(ring: list) -> float:
-    if len(ring) < 3:
-        return 0.0
-    return sum(
-        ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1]
-        for i in range(len(ring) - 1)
-    )
-
-
-def _ensure_rfc7946_winding(geom: dict) -> dict:
-    """Guarantees CCW exterior rings and CW holes so Plotly Choropleth renders cleanly."""
+def _ensure_d3_cw_winding(geom: dict) -> dict:
+    """
+    Guarantees **d3-geo spherical winding** required by Plotly `go.Choropleth`
+    (opposite of RFC 7946):
+      - Exterior rings: CLOCKWISE (negative shoelace area in lon/lat)
+      - Interior hole rings: COUNTER-CLOCKWISE (positive shoelace area)
+    Prevents missing polygons and full-canvas black fills on selection.
+    """
     def _fix_poly(rings: list) -> list:
+        if not rings:
+            return []
         out = []
         for idx, r in enumerate(rings):
             if len(r) < 4:
@@ -556,9 +541,14 @@ def _ensure_rfc7946_winding(geom: dict) -> dict:
             if pts[0] != pts[-1]:
                 pts.append(pts[0])
             area2 = _ring_signed_area(pts)
-            if idx == 0 and area2 < 0:
+            # Drop degenerate zero-area slivers; never promote a hole if exterior dropped
+            if abs(area2) < 1e-10:
+                if idx == 0:
+                    return []
+                continue
+            if idx == 0 and area2 > 0:
                 pts.reverse()
-            elif idx > 0 and area2 > 0:
+            elif idx > 0 and area2 < 0:
                 pts.reverse()
             out.append(pts)
         return out
@@ -575,17 +565,25 @@ def _ensure_rfc7946_winding(geom: dict) -> dict:
 @st.cache_data(ttl=86400, show_spinner=False)
 def load_croatia_adm1_geojson() -> dict:
     """
-    Loads local simplified `hrv_adm1_simplified.geojson` (~60–150 KB).
-    If missing locally, downloads `simplifiedGeometryGeoJSON` once from
-    geoBoundaries (`gbOpen HRV/ADM1`), maps ISO 3166-2:HR codes to official
-    Croatian county names, and caches it locally.
+    Loads local simplified `hrv_adm1_simplified.geojson` (~60–220 KB) and
+    rewinds rings to d3-geo clockwise exterior winding in memory so even older
+    RFC 7946 GeoJSON exports render accurately inside Plotly `go.Choropleth`.
     """
     local_fp = _find_first_existing((GEOJSON_FILE,))
     if local_fp is not None:
         try:
             gj = json.loads(local_fp.read_text(encoding="utf-8"))
-            if gj.get("features"):
-                return gj
+            valid_features = []
+            for feat in gj.get("features", []):
+                geom = feat.get("geometry")
+                if not geom:
+                    continue
+                fixed_geom = _ensure_d3_cw_winding(geom)
+                if fixed_geom.get("coordinates"):
+                    feat["geometry"] = fixed_geom
+                    valid_features.append(feat)
+            if valid_features:
+                return {"type": "FeatureCollection", "features": valid_features}
         except Exception:
             pass
 
@@ -613,12 +611,14 @@ def load_croatia_adm1_geojson() -> dict:
                 county_hr = HR_COUNTY_EN_TO_HR.get(low_key, HR_COUNTY_EN_TO_HR.get(stripped_key, raw_name))
             geom = feat.get("geometry")
             if geom and county_hr:
-                features.append({
-                    "type": "Feature",
-                    "id": county_hr,
-                    "properties": {"county_hr": county_hr, "shapeISO": iso_code},
-                    "geometry": _ensure_rfc7946_winding(geom),
-                })
+                fixed_geom = _ensure_d3_cw_winding(geom)
+                if fixed_geom.get("coordinates"):
+                    features.append({
+                        "type": "Feature",
+                        "id": county_hr,
+                        "properties": {"county_hr": county_hr, "shapeISO": iso_code},
+                        "geometry": fixed_geom,
+                    })
 
         slim_gj = {"type": "FeatureCollection", "features": features}
         save_dir = Path("./github_export")
@@ -643,92 +643,80 @@ def build_bw_county_map(
     selected_county: str,
 ) -> go.Figure:
     """
-    Renders a pure minimalist black-and-white clickable vector map of Croatia's
-    21 counties (OSM-derived geoBoundaries `ADM1`, zero external map tiles).
-    Grayscale fill intensity subtly indicates matching site counts; selected
-    county is highlighted boldly in stark charcoal/crimson.
+    Renders a single-trace minimalist black-and-white clickable vector map of
+    all 21 Croatian county polygons (OSM-derived geoBoundaries `ADM1`, including
+    Grad Zagreb as its real polygon — no placeholder dot and no map tiles).
+    Uses a hard colorstep at 0.99 so ONLY the selected county turns dark while
+    unselected polygons stay crisp light grayscale without dimming.
     """
     all_counties = [f["properties"]["county_hr"] for f in geojson.get("features", [])]
-    z_vals = [int(county_counts.get(c, 0)) for c in all_counties]
-    max_z = max(max(z_vals, default=0), 1)
-    hover_texts = [
-        f"<b>{c}</b><br>Lokacija: {_fmt_hr_int(county_counts.get(c, 0))}<br><i>Kliknite za odabir</i>"
-        for c in all_counties
-    ]
+    max_cnt = max((int(county_counts.get(c, 0)) for c in all_counties), default=0)
+    denom = max(max_cnt, 1)
 
-    fig = go.Figure()
-
-    # Trace 0: All 21 counties shaded purely in grayscale (clickable)
-    fig.add_trace(
-        go.Choropleth(
-            geojson=geojson,
-            locations=all_counties,
-            featureidkey="properties.county_hr",
-            z=z_vals,
-            zmin=0,
-            zmax=max_z,
-            colorscale=[
-                [0.0, "#ffffff"],
-                [0.01, "#f1f5f9"],
-                [0.35, "#cbd5e1"],
-                [0.70, "#94a3b8"],
-                [1.0, "#475569"],
-            ],
-            showscale=False,
-            marker_line_color="#111827",
-            marker_line_width=0.9,
-            hovertext=hover_texts,
-            hoverinfo="text",
-            customdata=all_counties,
+    z_vals = []
+    hover_texts = []
+    for c in all_counties:
+        cnt = int(county_counts.get(c, 0))
+        if c == selected_county:
+            z_vals.append(1.0)
+            hint = "Kliknite za poništavanje"
+        elif cnt <= 0:
+            z_vals.append(0.0)
+            hint = "Kliknite za odabir"
+        else:
+            # Map non-zero counts into [0.08, 0.60] grayscale band, leaving [0.99, 1.00] for selection
+            z_vals.append(0.08 + 0.52 * (cnt / denom))
+            hint = "Kliknite za odabir"
+        hover_texts.append(
+            f"<b>{c}</b><br>Lokacija: {_fmt_hr_int(cnt)}<br><i>{hint}</i>"
         )
-    )
 
-    # Trace 1: Bold outline & dark fill over currently selected county
-    if selected_county and selected_county != "ALL" and selected_county in all_counties:
-        fig.add_trace(
+    fig = go.Figure(
+        data=[
             go.Choropleth(
                 geojson=geojson,
-                locations=[selected_county],
+                locations=all_counties,
                 featureidkey="properties.county_hr",
-                z=[1],
-                colorscale=[[0.0, SELECTED_COUNTY_COLOR], [1.0, SELECTED_COUNTY_COLOR]],
+                z=z_vals,
+                zmin=0.0,
+                zmax=1.0,
+                colorscale=[
+                    [0.00, "#ffffff"],
+                    [0.05, "#f8fafc"],
+                    [0.08, "#e2e8f0"],
+                    [0.60, "#94a3b8"],
+                    [0.98, "#94a3b8"],
+                    [0.99, SELECTED_COUNTY_COLOR],
+                    [1.00, SELECTED_COUNTY_COLOR],
+                ],
                 showscale=False,
-                marker_line_color=SELECTED_BORDER_COLOR,
-                marker_line_width=2.1,
-                hoverinfo="skip",
-            )
-        )
-
-    # Helpful tap target dot for geographically tiny Grad Zagreb (only when present)
-    if "Grad Zagreb" in all_counties:
-        zg_selected = selected_county == "Grad Zagreb"
-        zg_cnt = int(county_counts.get("Grad Zagreb", 0))
-        fig.add_trace(
-            go.Scattergeo(
-                lon=[15.9819],
-                lat=[45.8150],
-                mode="markers",
                 marker=dict(
-                    size=10 if zg_selected else 7.5,
-                    color="#b91c1c" if zg_selected else "#ffffff",
-                    line=dict(color="#000000", width=1.6),
+                    line=dict(color="#111827", width=1.0),
+                    opacity=1.0,
                 ),
-                customdata=["Grad Zagreb"],
-                hovertext=[f"<b>Grad Zagreb</b><br>Lokacija: {_fmt_hr_int(zg_cnt)}<br><i>Kliknite za odabir</i>"],
+                selected=dict(marker=dict(opacity=1.0)),
+                unselected=dict(marker=dict(opacity=1.0)),
+                hovertext=hover_texts,
                 hoverinfo="text",
-                showlegend=False,
+                customdata=all_counties,
             )
-        )
+        ]
+    )
 
     fig.update_geos(
         fitbounds="locations",
         visible=False,
-        bgcolor="rgba(0,0,0,0)",
+        showframe=False,
+        showland=False,
+        showocean=False,
+        showcoastlines=False,
+        showcountries=False,
+        bgcolor="#ffffff",
         projection_type="mercator",
     )
     fig.update_layout(
-        margin=dict(l=0, r=0, t=0, b=0),
-        height=228,
+        margin=dict(l=2, r=2, t=2, b=2),
+        height=260,
         paper_bgcolor="#ffffff",
         plot_bgcolor="#ffffff",
         dragmode=False,
@@ -898,36 +886,11 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
         if is_act
         else f'<span class="eloo-pill eloo-pill-green">{html.escape(LABELS["below_thresh"])}</span>'
     )
-
-    # Optional longitudinal area-trend badge from `generate_streamlit_databook.py`
-    trend_badge_html = ""
-    if "area_trend_code" in site_row and pd.notna(site_row["area_trend_code"]):
-        t_code = str(site_row["area_trend_code"])
-        d_pct = site_row.get("area_change_vs_prev_pct")
-        if t_code == "REMEDIATED_ZERO":
-            trend_badge_html = '<span class="eloo-pill eloo-pill-green">0 m² (−100 %)</span>'
-        elif t_code == "SHRUNK_SIGNIFICANT" and pd.notna(d_pct):
-            trend_badge_html = f'<span class="eloo-pill eloo-pill-green">{_fmt_hr_pct(d_pct, 0)}</span>'
-        elif t_code == "EXPANDED_OR_NEW" and pd.notna(d_pct):
-            trend_badge_html = f'<span class="eloo-pill eloo-pill-red">+{_fmt_hr_pct(d_pct, 0)}</span>'
-        elif t_code == "STABLE_SIZE":
-            trend_badge_html = '<span class="eloo-pill eloo-pill-slate">Stabilno (±15 %)</span>'
-
-    # Sort all available epochs chronologically and fetch lazy thumbnails
-    tl_sorted = tl_df.sort_values("_yr_key", ascending=True)
-    year_cols_html = []
-
-    for _, yr_row in tl_sorted.iterrows():
-        yr_lbl = html.escape(_fmt_hr_year(yr_row.get("image_year", "")))
-        yr_cert = float(yr_row.get("composite_certainty_pct", 0.0))
-        yr_area = float(yr_row.get("estimated_area_m2", 0.0))
-        yr_det = bool(yr_row.get("is_waste_detected", False))
-
-        raw_uri, cam_uri = fetch_year_thumbnail_pair(
-            source_chunk=str(yr_row.get("source_chunk", "")),
-            file_name=str(yr_row.get("file_name", "")),
-            rel_aw_overlay_path=str(yr_row.get("rel_aw_overlay_path", "")),
-        )
+    area_line_html = (
+        f'{_fmt_hr_int(area_m2)} m² ({html.escape(LABELS["hotspots_label"])}: {piles})'
+        if is_act or area_m2 > 0.0
+        else '0 m² (ispod praga)'
+    )
 
         cls_box = "hot" if yr_det else ""
         cls_cap = "hot" if yr_det else "cool"
@@ -977,7 +940,7 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
         f'      <div>• <strong>{html.escape(LABELS["certainty"])} ({latest_yr_disp}):</strong> '
         f'        {_fmt_hr_pct(cert_pct, 1)} (prag CORINE: {_fmt_hr_pct(thresh_pct, 1)})</div>'
         f'      <div>• <strong>{html.escape(LABELS["area_label"])}:</strong> '
-        f'        {_fmt_hr_int(area_m2)} m² ({html.escape(LABELS["hotspots_label"])}: {piles}) {trend_badge_html}</div>'
+        f'        {area_line_html} {trend_badge_html}</div>'
         f'      <div>• <strong>{html.escape(LABELS["context_label"])}:</strong> {sky_ctx}</div>'
         f'    </div>'
         f'  </div>'
@@ -998,8 +961,14 @@ def render_site_card(site_row: pd.Series, tl_df: pd.DataFrame):
         c3.metric("CAM maksimum", f"{float(latest_row.get('aw_out3_cam_global_max', 0.0)):.2f}")
         peak_m2 = site_row.get("peak_area_m2", area_m2)
         c4.metric("Povijesni maksimum", f"{_fmt_hr_int(peak_m2)} m²")
+        details_parts = []
         if "latest_agreement_hr" in site_row:
-            st.caption(f"Suglasnost modela: **{site_row['latest_agreement_hr']}**")
+            details_parts.append(f"Suglasnost modela: **{site_row['latest_agreement_hr']}**")
+        raw_aw_m2 = latest_row.get("aw_out11_area_m2_elbow")
+        if pd.notna(raw_aw_m2):
+            details_parts.append(f"Sirova AW površina (prije praga): **{_fmt_hr_int(raw_aw_m2)} m²**")
+        if details_parts:
+            st.caption(" • ".join(details_parts))
 
 
 # ==============================================================================
@@ -1009,7 +978,6 @@ def _init_state():
     defaults = {
         "selected_county": "ALL",
         "selected_muni": "ALL",
-        "last_map_county": None,
         "map_reset_ver": 0,
         "page_idx": 0,
         "size_preset_m2": 0,
@@ -1024,8 +992,7 @@ def _on_county_select_change():
     st.session_state["selected_county"] = "ALL" if picked == "Sve županije" else picked
     st.session_state["selected_muni"] = "ALL"
     st.session_state["page_idx"] = 0
-    # Bump map key so any stale Plotly click selection resets cleanly
-    st.session_state["last_map_county"] = None if st.session_state["selected_county"] == "ALL" else st.session_state["selected_county"]
+    # Bump map key so any stale Plotly selection highlight resets cleanly
     st.session_state["map_reset_ver"] += 1
 
 
@@ -1099,9 +1066,38 @@ def main():
         st.markdown("---")
         pdf_thresh_only = st.toggle(
             "Samo iznad PDF praga (CORINE prag)",
-            value=True,
+            value=False,
             on_change=_reset_filters_page,
-            help="Zadano prikazuje točno one lokacije koje su prešle kalibrirani CORINE prag (44–68 %) korišten u PDF izvješću.",
+            help="Zadano su uključene SVE lokacije iz baze (uključujući i one ispod praga te izvan PDF uzorka). Uključite za prikaz samo kandidata iznad CORINE praga (44–68 %).",
+        )
+        min_cert_pct = st.slider(
+            f"Min. {LABELS['certainty'].lower()} (%)",
+            min_value=0,
+            max_value=100,
+            value=0,
+            step=1,
+            on_change=_reset_filters_page,
+            help="Ostavite 0 % kako bi se prikazale sve lokacije u odabranom rasponu ili podignite klizač za stroži odabir.",
+        )
+
+        # --- Primary Filter 2: Area size (m²) ---
+        max_area_data = int(max(1000, math.ceil(float(df_master["latest_area_m2"].max()) / 100.0) * 100))
+        slider_cap = min(max_area_data, 20000)
+        min_area_m2 = st.slider(
+            "Min. aktivirana površina (m²)",
+            min_value=0,
+            max_value=slider_cap,
+            value=0,
+            step=100,
+            on_change=_reset_filters_page,
+            help="Ostavite 0 m² za prikaz i lokacija ispod praga.",
+        )
+        sort_mode = st.selectbox(
+            "Sortiraj lokacije po",
+            options=["Površina (m²), pa sigurnost", "Sigurnost skenera (%)"],
+            index=0,
+            on_change=_reset_filters_page,
+            help="Odaberite 'Sigurnost skenera (%)' kako biste lakše pregledali granične lokacije tik ispod praga.",
         )
         min_cert_pct = st.slider(
             f"Min. {LABELS['certainty'].lower()} (%)",
@@ -1217,14 +1213,16 @@ def main():
                 config={"displayModeBar": False, "scrollZoom": False},
             )
             clicked_county = _extract_clicked_county(sel_event)
-            if clicked_county and clicked_county != st.session_state["last_map_county"]:
-                st.session_state["last_map_county"] = clicked_county
+            if clicked_county:
                 if st.session_state["selected_county"] == clicked_county:
                     st.session_state["selected_county"] = "ALL"
                 else:
                     st.session_state["selected_county"] = clicked_county
                 st.session_state["selected_muni"] = "ALL"
                 st.session_state["page_idx"] = 0
+                # Reset Plotly widget selection so unselected counties never darken
+                # and clicking the same county again cleanly toggles it off
+                st.session_state["map_reset_ver"] += 1
                 st.rerun()
 
         all_county_options = ["Sve županije"] + sorted(df_master["county_hr"].unique().tolist())
@@ -1290,7 +1288,6 @@ def main():
             if st.button("Očisti odabir područja", use_container_width=True):
                 st.session_state["selected_county"] = "ALL"
                 st.session_state["selected_muni"] = "ALL"
-                st.session_state["last_map_county"] = None
                 st.session_state["map_reset_ver"] += 1
                 st.session_state["page_idx"] = 0
                 st.rerun()
@@ -1306,32 +1303,16 @@ def main():
         if view_mode.startswith("Lista"):
             cards_per_page = st.selectbox(
                 "Lokacija po stranici",
-                options=[3, 5, 8],
-                index=0,
-                on_change=_reset_filters_page,
-                help="Manji broj ubrzava učitavanje slika na mobitelu.",
-            )
-        else:
-            cards_per_page = 1
-
-        st.caption(
-            f"Podaci: `{source_info}` • Granice: [geoBoundaries](https://www.geoboundaries.org) (OSM). "
-            "Slike se dohvaćaju samo za prikazane lokacije."
-        )
-
-    # ==========================================================================
-    # APPLY GEOGRAPHIC FILTERS & SORT (LARGEST FIRST, MATCHING PDF)
-    # ==========================================================================
-    df_filtered = df_pre_geo.copy()
-    if st.session_state["selected_county"] != "ALL":
-        df_filtered = df_filtered[df_filtered["county_hr"] == st.session_state["selected_county"]]
-    if st.session_state["selected_muni"] != "ALL":
-        df_filtered = df_filtered[df_filtered["municipality_hr"] == st.session_state["selected_muni"]]
-
-    df_filtered = df_filtered.sort_values(
-        ["latest_area_m2", "latest_certainty_pct"],
-        ascending=[False, False],
-    ).reset_index(drop=True)
+    if sort_mode.startswith("Sigurnost"):
+        df_filtered = df_filtered.sort_values(
+            ["latest_certainty_pct", "latest_area_m2"],
+            ascending=[False, False],
+        ).reset_index(drop=True)
+    else:
+        df_filtered = df_filtered.sort_values(
+            ["latest_area_m2", "latest_certainty_pct"],
+            ascending=[False, False],
+        ).reset_index(drop=True)
 
     # ==========================================================================
     # MAIN AREA: HEADER (COLLAPSIBLE VIA `focus_mode`) & SCROLLABLE SITE FEED
@@ -1345,12 +1326,23 @@ def main():
 
         total_ha = float(df_filtered["latest_area_m2"].sum()) / 10_000.0
         n_dec = int(df_filtered["has_area_decreased"].sum()) if "has_area_decreased" in df_filtered.columns else 0
+        n_act_filt = int(df_filtered["is_actionable_latest"].sum())
+        n_below_filt = len(df_filtered) - n_act_filt
         scope_lbl = (
             st.session_state["selected_muni"]
             if st.session_state["selected_muni"] != "ALL"
             else (st.session_state["selected_county"] if st.session_state["selected_county"] != "ALL" else "Cijela RH")
         )
-        thresh_sub = "CORINE prag iz PDF-a" if pdf_thresh_only else "Svi pragovi uključeni"
+        thresh_sub = (
+            "CORINE prag iz PDF-a"
+            if pdf_thresh_only
+            else f"Iznad praga: {_fmt_hr_int(n_act_filt)} • Ispod: {_fmt_hr_int(n_below_filt)}"
+        )
+        area_sub = (
+            "Sortirano po sigurnosti (%)"
+            if sort_mode.startswith("Sigurnost")
+            else "Sortirano od najveće (m²)"
+        )
         st.markdown(
             f"""
             <div class="eloo-kpi-grid">
@@ -1358,6 +1350,11 @@ def main():
                 <div class="eloo-kpi-lbl">Prikazano lokacija</div>
                 <div class="eloo-kpi-val">{_fmt_hr_int(len(df_filtered))}</div>
                 <div class="eloo-kpi-sub">{html.escape(thresh_sub)}</div>
+              </div>
+              <div class="eloo-kpi-card">
+                <div class="eloo-kpi-lbl">Ukupna aktivirana površina</div>
+                <div class="eloo-kpi-val">{f"{total_ha:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")} ha</div>
+                <div class="eloo-kpi-sub">{html.escape(area_sub)}</div>
               </div>
               <div class="eloo-kpi-card">
                 <div class="eloo-kpi-lbl">Ukupna aktivirana površina</div>
